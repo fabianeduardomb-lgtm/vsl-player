@@ -1,0 +1,5 @@
+# Copia este archivo como .dev.vars (solo para desarrollo local).
+# En produccion se definen con: npx wrangler secret put NOMBRE
+ADMIN_TOKEN=cambia-esto-por-un-token-largo
+WEBHOOK_KEY=cambia-esto-por-otra-clave
+SIGNING_SECRET=cambia-esto-por-otra-clave

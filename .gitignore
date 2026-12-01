@@ -1,0 +1,9 @@
+node_modules
+.next
+.wrangler
+.dev.vars
+.env*.local
+worker/public/player.js
+worker/public/hls.min.js
+panel/tmp
+.claude

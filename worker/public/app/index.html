@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app/icon-192.png">
+<title>VSL Métricas</title>
+<style>
+  :root { --bg:#0b0b0d; --panel:#141418; --panel2:#1c1c22; --line:#2a2a33; --text:#ededf0; --muted:#9a9aa6; --accent:#ef4444; --series:#3987e5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent; }
+  header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px; padding:calc(10px + env(safe-area-inset-top)) 16px 10px; background:rgba(11,11,13,.92); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  main { padding:16px; padding-bottom:calc(24px + env(safe-area-inset-bottom)); max-width:720px; margin:0 auto; }
+  button, select, input { font:inherit; color:inherit; }
+  .btn { border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:8px 12px; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; width:100%; padding:12px; }
+  .input { width:100%; border:1px solid var(--line); background:var(--panel2); border-radius:10px; padding:12px; outline:none; }
+  .seg { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:3px; margin-bottom:14px; }
+  .seg button { flex:1; border:0; background:none; padding:7px 0; border-radius:8px; color:var(--muted); }
+  .seg button.on { background:var(--panel2); color:var(--text); font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .stat .l { font-size:12px; color:var(--muted); }
+  .stat .v { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; margin-top:2px; }
+  .stat .h { font-size:12px; color:var(--muted); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  .video { display:flex; gap:12px; align-items:center; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:12px; margin-bottom:10px; width:100%; text-align:left; }
+  .video img { width:84px; aspect-ratio:16/9; object-fit:cover; border-radius:6px; background:#000; flex-shrink:0; }
+  .video .t { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .video .m { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .video .r { margin-left:auto; text-align:right; font-variant-numeric:tabular-nums; flex-shrink:0; }
+  .muted { color:var(--muted); }
+  .row { display:grid; grid-template-columns:1fr auto; gap:4px 10px; margin-bottom:10px; font-size:14px; }
+  .bar { grid-column:1 / -1; height:8px; border-radius:4px; background:var(--line); overflow:hidden; }
+  .bar > div { height:100%; background:var(--series); border-radius:4px; }
+  .err { color:#fca5a5; font-size:14px; }
+  .center { text-align:center; padding:40px 0; color:var(--muted); }
+  svg text { fill:var(--muted); font-size:10px; }
+  .loading { opacity:.6; transition:opacity .2s; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" class="btn" hidden aria-label="Volver">←</button>
+  <h1 id="title">VSL Métricas</h1>
+  <button id="refresh" class="btn" hidden aria-label="Actualizar">↻</button>
+</header>
+<main id="main"></main>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const main = $("#main");
+  const state = { token: "", range: 7, view: "home", videoId: null };
+  try { state.token = localStorage.getItem("vsl:admin") || ""; } catch {}
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const n = (x) => (x ?? 0).toLocaleString("es");
+  const pct = (x, d = 1) => `${((x || 0) * 100).toFixed(d)}%`;
+  const money = (x, cur = "USD") => { try { return new Intl.NumberFormat("es", { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(x || 0); } catch { return `${Math.round(x || 0)} ${cur}`; } };
+  const fmt = (t) => { t = Math.max(0, Math.round(t)); const m = Math.floor(t / 60), s = String(t % 60).padStart(2, "0"); return `${m}:${s}`; };
+  const from = () => state.range === 1 ? new Date().setHours(0, 0, 0, 0) : Date.now() - state.range * 86400000;
+
+  async function api(path) {
+    const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${state.token}` } });
+    if (res.status === 401) { logout(); throw new Error("Token incorrecto"); }
+    if (!res.ok) throw new Error(`Error ${res.status}`);
+    return res.json();
+  }
+
+  function logout() {
+    state.token = "";
+    try { localStorage.removeItem("vsl:admin"); } catch {}
+    renderLogin();
+  }
+
+  function header(title, back) {
+    $("#title").textContent = title;
+    $("#back").hidden = !back;
+    $("#refresh").hidden = !state.token;
+  }
+
+  function rangeSeg() {
+    return `<div class="seg">${[[1, "Hoy"], [7, "7 días"], [30, "30 días"], [90, "90 días"]]
+      .map(([d, l]) => `<button data-range="${d}" class="${state.range === d ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  }
+
+  function stat(l, v, h = "") {
+    return `<div class="stat"><div class="l">${l}</div><div class="v">${v}</div><div class="h">${h}</div></div>`;
+  }
+
+  // ---------- login ----------
+  function renderLogin(error = "") {
+    header("VSL Métricas", false);
+    main.innerHTML = `
+      <div class="card" style="margin-top:24px">
+        <h2>Entrar</h2>
+        <p class="muted" style="font-size:14px;margin:0 0 12px">Usa el token de administración (ADMIN_TOKEN) de tu Worker. Se guarda solo en este dispositivo.</p>
+        <form id="login">
+          <input class="input" id="token" type="password" autocomplete="current-password" placeholder="Token de administración" required>
+          <div style="height:12px"></div>
+          <button class="btn primary">Entrar</button>
+        </form>
+        ${error ? `<p class="err">${esc(error)}</p>` : ""}
+      </div>`;
+    $("#login").onsubmit = async (e) => {
+      e.preventDefault();
+      state.token = $("#token").value.trim();
+      try {
+        await api("/videos");
+        try { localStorage.setItem("vsl:admin", state.token); } catch {}
+        go("home");
+      } catch (err) { renderLogin(err.message); }
+    };
+  }
+
+  // ---------- home: totals + ranking ----------
+  async function renderHome() {
+    header("VSL Métricas", false);
+    main.classList.add("loading");
+    const [videos, ov] = await Promise.all([api("/videos"), api(`/overview?from=${from()}&to=${Date.now()}`)]);
+    main.classList.remove("loading");
+    const rows = videos.filter((v) => v.status === "ready").map((v) => ({ v, o: ov.videos[v.id] || { loads: 0, plays: 0, clicks: 0, conversions: 0, revenue: 0 } }));
+    rows.sort((a, b) => (b.o.revenue - a.o.revenue) || (b.o.plays - a.o.plays));
+    const tot = rows.reduce((a, { o }) => ({ loads: a.loads + o.loads, plays: a.plays + o.plays, conv: a.conv + o.conversions, rev: a.rev + o.revenue }), { loads: 0, plays: 0, conv: 0, rev: 0 });
+    const cur = rows.find((r) => r.o.currency)?.o.currency || "USD";
+    main.innerHTML = `
+      ${rangeSeg()}
+      <div class="grid">
+        ${stat("Plays", n(tot.plays), `${n(tot.loads)} cargas`)}
+        ${stat("Play rate", tot.loads ? pct(tot.plays / tot.loads) : "—")}
+        ${stat("Ventas", n(tot.conv), tot.loads ? `${pct(tot.conv / tot.loads, 2)} de las cargas` : "")}
+        ${stat("Ingresos", money(tot.rev, cur))}
+      </div>
+      ${rows.length ? rows.map(({ v, o }) => `
+        <button class="video" data-video="${esc(v.id)}">
+          <img src="/v/${esc(v.id)}/poster.jpg" alt="" loading="lazy">
+          <div style="min-width:0">
+            <div class="t">${esc(v.title)}</div>
+            <div class="m">${n(o.plays)} plays · ${o.loads ? pct(o.plays / o.loads, 0) : "—"} play rate</div>
+          </div>
+          <div class="r"><div style="font-weight:700">${money(o.revenue, o.currency || cur)}</div><div class="m">${n(o.conversions)} ventas</div></div>
+        </button>`).join("") : `<div class="center">Todavía no hay videos.</div>`}
+      <p class="muted" style="font-size:12px;text-align:center"><button class="btn" id="logout">Cerrar sesión</button></p>`;
+    $("#logout").onclick = logout;
+  }
+
+  // ---------- video detail ----------
+  async function renderVideo() {
+    const id = state.videoId;
+    main.classList.add("loading");
+    const [v, s, exps] = await Promise.all([api(`/videos/${id}`), api(`/videos/${id}/stats?from=${from()}&to=${Date.now()}`), api(`/videos/${id}/experiments`)]);
+    main.classList.remove("loading");
+    header(v.title, true);
+    const m = s.summary;
+    const cur = m.currency || "USD";
+    const steps = [["Cargaron", m.loads], ["Dieron play", m.plays], ...(s.pitchAt ? [["Llegaron al pitch", m.pitch]] : []), ["Clic en CTA", m.clicks], ["Compraron", m.conversions]];
+    const running = exps.find((e) => e.status === "running");
+    main.innerHTML = `
+      ${rangeSeg()}
+      <div class="grid">
+        ${stat("Play rate", m.loads ? pct(m.plays / m.loads) : "—", `${n(m.plays)} plays`)}
+        ${stat("Engagement", m.avg_watch != null ? pct(m.avg_watch / s.duration) : "—", `promedio ${fmt(m.avg_watch || 0)}`)}
+        ${stat("Ventas", n(m.conversions), m.loads ? `${pct(m.conversions / m.loads, 2)} conversión` : "")}
+        ${stat("Ingresos", money(m.revenue, cur), m.conversions ? `ticket ${money(m.revenue / m.conversions, cur)}` : "")}
+      </div>
+      <div class="card"><h2>Embudo</h2>
+        ${steps.map(([l, x]) => `<div class="row"><span>${l}</span><span style="font-variant-numeric:tabular-nums"><b>${n(x)}</b> <span class="muted">${m.loads ? pct(x / m.loads, 0) : ""}</span></span><div class="bar"><div style="width:${m.loads ? Math.max(1, (x / m.loads) * 100) : 0}%"></div></div></div>`).join("")}
+      </div>
+      <div class="card"><h2>Retención</h2>${m.plays ? retention(s) : `<div class="center">Sin plays en este periodo.</div>`}</div>
+      ${running ? experimentCard(running) : ""}`;
+  }
+
+  function retention(s) {
+    const W = 340, H = 140, l = 30, b = 18, t = 6;
+    const iw = W - l - 6, ih = H - b - t;
+    const x = (v) => l + (v / Math.max(1, s.duration)) * iw, y = (p) => t + (1 - p) * ih;
+    const d = s.retention.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.pct).toFixed(1)}`).join("");
+    const last = s.retention[s.retention.length - 1];
+    const grid = [0, 0.5, 1].map((p) => `<line x1="${l}" x2="${W - 6}" y1="${y(p)}" y2="${y(p)}" stroke="#2a2a33"/><text x="${l - 4}" y="${y(p) + 3}" text-anchor="end">${p * 100}%</text>`).join("");
+    const pitch = s.pitchAt ? `<line x1="${x(s.pitchAt)}" x2="${x(s.pitchAt)}" y1="${t}" y2="${t + ih}" stroke="#9a9aa6" stroke-dasharray="3 3"/><text x="${x(s.pitchAt) + 3}" y="${t + 9}">Pitch</text>` : "";
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Curva de retención">${grid}
+      <path d="${d}L${x(last.t)},${y(0)}L${x(0)},${y(0)}Z" fill="#3987e5" fill-opacity=".18"/>
+      <path d="${d}" fill="none" stroke="#3987e5" stroke-width="2"/>${pitch}
+      <text x="${l}" y="${H - 4}">0:00</text><text x="${W - 6}" y="${H - 4}" text-anchor="end">${fmt(s.duration)}</text></svg>`;
+  }
+
+  function experimentCard(e) {
+    const metric = { conversion: "ventas", cta: "clics en CTA", pitch: "llegar al pitch", play_rate: "play rate" }[e.metric];
+    return `<div class="card"><h2>Prueba A/B en curso · ${esc(e.name)}</h2><p class="muted" style="font-size:13px;margin:-4px 0 10px">Objetivo: ${metric}</p>
+      ${e.variants.map((v) => {
+        const a = e.arms[v.id], p = e.probabilities[v.id] || 0;
+        return `<div class="row"><span>${esc(v.name)} <span class="muted">· ${n(a.loads)} cargas</span></span><span><b>${pct(p, 0)}</b> <span class="muted">de ser la mejor</span></span><div class="bar"><div style="width:${p * 100}%"></div></div></div>`;
+      }).join("")}</div>`;
+  }
+
+  // ---------- navigation ----------
+  async function go(view, videoId) {
+    state.view = view;
+    if (videoId) state.videoId = videoId;
+    if (!state.token) return renderLogin();
+    try {
+      if (view === "video") await renderVideo();
+      else await renderHome();
+    } catch (err) {
+      if (state.token) main.innerHTML = `<div class="center err">${esc(err.message)}</div>`;
+    }
+  }
+
+  main.addEventListener("click", (e) => {
+    const r = e.target.closest("[data-range]");
+    if (r) { state.range = Number(r.dataset.range); go(state.view); return; }
+    const v = e.target.closest("[data-video]");
+    if (v) { history.pushState({ video: v.dataset.video }, ""); go("video", v.dataset.video); }
+  });
+  $("#back").onclick = () => history.back();
+  $("#refresh").onclick = () => go(state.view);
+  addEventListener("popstate", (e) => go(e.state?.video ? "video" : "home", e.state?.video));
+  setInterval(() => document.visibilityState === "visible" && state.token && go(state.view), 60000);
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
+  go("home");
+})();
+</script>
+</body>
+</html>

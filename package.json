@@ -1,0 +1,9 @@
+{
+  "name": "vsl-player",
+  "private": true,
+  "scripts": {
+    "build:player": "pnpm --filter player build",
+    "dev:worker": "pnpm --filter worker dev",
+    "dev:panel": "pnpm --filter panel dev"
+  }
+}

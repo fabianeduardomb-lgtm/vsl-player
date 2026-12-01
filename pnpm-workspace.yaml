@@ -1,0 +1,9 @@
+packages:
+  - worker
+  - player
+  - panel
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
+  esbuild: true
+  workerd: true
